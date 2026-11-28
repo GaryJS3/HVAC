@@ -16,14 +16,7 @@ services:
     image: python:3.12-slim
     user: "10001:10001"
     working_dir: /app
-    command:
-      - sh
-      - -ec
-      - |
-        if [ -n "$$MQTT_HOST" ] && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --timeout 5 --retries 1 --target /tmp/hvac-mqtt -r /app/requirements-mqtt.txt; then
-          export PYTHONPATH=/tmp/hvac-mqtt
-        fi
-        exec python app.py
+    command: [python, app.py]
     depends_on:
       init-history:
         condition: service_completed_successfully
@@ -39,6 +32,7 @@ services:
       CONTROLLER_TOKEN: ${CONTROLLER_TOKEN:?Set a separate browser access key}
       CONTROL_ENABLED: ${CONTROL_ENABLED:-false}
       MQTT_HOST: ${MQTT_HOST:-}
+      MQTT_INSTALL_TARGET: /tmp/hvac-mqtt
       MQTT_PORT: ${MQTT_PORT:-}
       MQTT_USERNAME: ${MQTT_USERNAME:-}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}

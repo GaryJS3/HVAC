@@ -117,10 +117,10 @@ a rejected key also clears the saved sign-in. It is not saved in localStorage.
    Set `MQTT_PORT` to override the port and `MQTT_DISCOVERY_PREFIX` if Home
    Assistant uses a discovery prefix other than `homeassistant`.
 2. Redeploy the controller. With MQTT enabled, the standard Compose stack
-   installs the pinned MQTT client into its temporary filesystem at startup and
-   needs access to the Python package index. If installation fails, the
-   controller starts and logs the MQTT import error. Restart it after restoring
-   package-index access. A manual Python deployment can install the client first
+   installs the pinned MQTT client into its temporary filesystem in the
+   background. If the package index is unavailable, the dashboard and ESP
+   registration remain available while the MQTT worker retries. A manual
+   Python deployment can install the client first
    with `python -m pip install -r controller/requirements-mqtt.txt`.
 3. Once the ESP reports telemetry, look for **HVAC Controller** under Home
    Assistant's MQTT integration. It includes decoded measurements per bus input,
@@ -143,6 +143,8 @@ enabled, it also needs read access to `hvac_controller/hvac_<mac>/set/+`.
 Restrict command publication to trusted broker clients. Send commands without
 the MQTT retain flag. MQTT starts independently of the ESP heartbeat.
 The dashboard header shows MQTT broker status separately from ESP telemetry.
+After a broker or network outage, the bridge reconnects automatically, restores
+its command subscription when enabled, and republishes discovery and current state.
 If the MQTT badge shows a connection failure, check the controller logs and
 broker settings.
 

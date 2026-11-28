@@ -5,6 +5,9 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 from threading import Event, Lock
 from time import monotonic
 
@@ -301,9 +304,41 @@ class HomeAssistantBridge:
             self.last_status = status
 
 
-def run_bridge(supervisor, readback):
+def load_mqtt(supervisor):
+    target = os.getenv('MQTT_INSTALL_TARGET')
     try:
         from paho.mqtt import client as mqtt
+        return mqtt
+    except ModuleNotFoundError as exc:
+        if not target or exc.name != 'paho':
+            raise
+
+    requirements = Path(__file__).with_name('requirements-mqtt.txt')
+    delay = 1
+    while not supervisor.stop.is_set():
+        supervisor.mqtt_status = 'connecting'
+        try:
+            subprocess.run([
+                sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                '--no-cache-dir', '--only-binary=:all:', '--timeout', '5', '--retries', '1',
+                '--target', target, '-r', str(requirements),
+            ], check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            supervisor.mqtt_status = 'failed'
+            LOG.warning('MQTT dependency install failed, retrying in %s seconds: %s', delay, exc)
+            supervisor.stop.wait(delay)
+            delay = min(delay * 2, 30)
+        else:
+            sys.path.insert(0, target)
+            from paho.mqtt import client as mqtt
+            return mqtt
+
+
+def run_bridge(supervisor, readback):
+    try:
+        mqtt = load_mqtt(supervisor)
+        if mqtt is None:
+            return
 
         while not supervisor.stop.is_set():
             device_id = supervisor.snapshot().get('device', {}).get('device_id')
@@ -339,28 +374,40 @@ def run_bridge(supervisor, readback):
             if not supervisor.stop.is_set():
                 supervisor.mqtt_status = 'failed'
 
-        def on_connect_fail(client, userdata):
-            supervisor.mqtt_status = 'failed'
-
         client.on_connect = on_connect
-        client.on_connect_fail = on_connect_fail
         client.on_disconnect = on_disconnect
         client.on_message = bridge.on_message
+        client.enable_logger(LOG)
         client.will_set(bridge.status_topic, 'offline', qos=1, retain=True)
         client.connect_async(os.environ['MQTT_HOST'], int(os.getenv('MQTT_PORT') or (8883 if tls else 1883)),
                              keepalive=15, clean_start=True)
-        client.loop_start()
+        delay = 1
         try:
             while not supervisor.stop.is_set():
-                bridge.publish()
-                supervisor.stop.wait(0.25)
+                supervisor.mqtt_status = 'connecting'
+                try:
+                    result = client.reconnect()
+                    while result == mqtt.MQTT_ERR_SUCCESS and not supervisor.stop.is_set():
+                        result = client.loop(timeout=0.25)
+                        if result == mqtt.MQTT_ERR_SUCCESS and client.is_connected():
+                            delay = 1
+                            bridge.publish()
+                except OSError as exc:
+                    LOG.warning('MQTT connection failed: %s', exc)
+                if not supervisor.stop.is_set():
+                    bridge.take_commands(discard=True)
+                    supervisor.mqtt_status = 'failed'
+                    supervisor.stop.wait(delay)
+                    delay = min(delay * 2, 30)
         finally:
             if client.is_connected():
                 offline = client.publish(bridge.status_topic, 'offline', qos=1, retain=True)
                 if offline.rc == 0:
-                    offline.wait_for_publish(timeout=2)
+                    deadline = monotonic() + 2
+                    while not offline.is_published() and monotonic() < deadline:
+                        if client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
+                            break
             client.disconnect()
-            client.loop_stop()
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         supervisor.mqtt_status = 'failed'
         LOG.error('MQTT bridge stopped: %s', exc)
